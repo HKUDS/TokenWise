@@ -185,7 +185,8 @@ export function recallFromJournal(args: RecallArguments, options: {
   readonly journal?: JournalPort
   readonly now?: () => Date
 }): { ok: boolean; text: string } {
-  const session = options.sessionId ? recallIndex(options.read(options.sessionId)) : new Map<string, ShadowReference>()
+  const original = args.original === true || args.original === 'true'
+  const session = options.sessionId ? recallIndex(options.read(options.sessionId), original) : new Map<string, ShadowReference>()
   let all: readonly JournalRecord[] | undefined, everywhere: Map<string, ShadowReference> | undefined
   // A caller that does not know its session (the MCP server) has the recall journaled under the session that owns the reference.
   let owner = options.sessionId, ownerHost = options.host
@@ -194,11 +195,11 @@ export function recallFromJournal(args: RecallArguments, options: {
     if (hit || !options.readAll) return hit
     // A command's latest output is the one in the session the host says this is, when it has one.
     if (id.startsWith('command:') && options.sessionId === null && options.sessionHint !== undefined) {
-      const hinted = recallIndex(options.read(options.sessionHint)).get(id)
+      const hinted = recallIndex(options.read(options.sessionHint), original).get(id)
       if (hinted) { owner = options.sessionHint; return hinted }
     }
     all ??= options.readAll()
-    const found = (everywhere ??= recallIndex(all)).get(id)
+    const found = (everywhere ??= recallIndex(all, original)).get(id)
     if (found && owner === null) {
       const by = ownerOf(all, found.id, options.sessionHint)
       if (by) { owner = by.sessionId; ownerHost ??= by.host }
@@ -217,7 +218,7 @@ export function recallFromJournal(args: RecallArguments, options: {
   if (options.journal) {
     const entry: ShadowRecallRecord = {
       schemaVersion: 1, type: 'shadow/recall', time: (options.now?.() ?? new Date()).toISOString(), host: ownerHost ?? 'shell', sessionId: owner,
-      callId: options.callId ?? null, id, original: args.original === true || args.original === 'true',
+      callId: options.callId ?? null, id, original,
       outcome: !result.ok ? 'failed' : result.complete ? 'returned' : 'window', bytes: Buffer.byteLength(text),
     }
     try { options.journal.append(entry) } catch { /* The answer matters more than its record. */ }

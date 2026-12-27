@@ -149,6 +149,7 @@ export interface RecallOptions {
 export function recall(options: RecallOptions): number {
   const context = cliContext()
   const writable = context.writable()
+  const scoped = options.last || options.command !== undefined
   const result = recallFromJournal({
     observation_id: options.id, ...options.last ? { last: true } : {}, ...options.command === undefined ? {} : { command: options.command }, ...options.query === undefined ? {} : { query: options.query },
     ...options.line === undefined ? {} : { line: options.line }, ...options.original ? { original: true } : {},
@@ -158,8 +159,8 @@ export function recall(options: RecallOptions): number {
     // A model in a shell sees this; CodeBuddy's mod passes its tool's result through `--host`, where the tool's parameters say how.
     ...options.host === undefined ? { via: 'command' as const } : {},
     artifacts: { save: () => { throw new Error('read only') }, read: hash => context.readArtifact(hash) },
-    read: sessionId => context.readJournal({ sessionId, ...options.last && options.host ? { host: options.host } : {} }),
-    ...options.last && options.session !== undefined ? {} : { readAll: () => context.readJournal(options.last && options.host ? { host: options.host } : {}) },
+    read: sessionId => context.readJournal({ sessionId, ...scoped && options.host ? { host: options.host } : {} }),
+    ...scoped && options.session !== undefined ? {} : { readAll: () => context.readJournal(scoped && options.host ? { host: options.host } : {}) },
     ...writable ? { journal: writable.journal } : {},
   })
   process.stdout.write(result.text.endsWith('\n') ? result.text : result.text + '\n')

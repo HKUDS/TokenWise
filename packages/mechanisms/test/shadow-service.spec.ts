@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { estimateTokens, sha256 } from '@tokenwise/core'
-import type { ArtifactPort, ArtifactRef, JournalRecord, ShadowCheckpointRecord } from '@tokenwise/protocol'
+import type { ArtifactPort, ArtifactRef, EconomyRecord, JournalRecord, ShadowCheckpointRecord } from '@tokenwise/protocol'
 import { ASSISTED_CATALOG_TOKENS, catalogIds, recallFromJournal, shadowCatalog, shadowCheckpoint, shadowMessagesFrom } from '../src/index.ts'
 import type { ShadowMessage, ShadowStore } from '../src/index.ts'
 
@@ -121,6 +121,28 @@ describe('shadowCheckpoint (full tier)', () => {
 })
 
 describe('recallFromJournal', () => {
+  it('only pairs a passed stderr with shortened stdout from the very same identifiable call', () => {
+    const store = memoryStore()
+    const command = 'pnpm list --json'
+    const raw = (text: string) => ({ ...store.artifacts.save(text), tokens: 2, chars: text.length, stored: true })
+    const stdout: EconomyRecord = {
+      schemaVersion: 1, type: 'economy/decision', time: '2026-12-27T10:00:00Z', host: 'shell', sessionId: 's', callId: 'c',
+      tool: 'bash', command, exitCode: 0, delivery: 'command-wrapper', streams: 'separate', mode: 'apply',
+      runtimeVersion: 'test', policyHash: 'p', outcome: 'projected', stream: 'stdout', raw: raw('report'),
+    }
+    const stderr: EconomyRecord = { ...stdout, time: '2026-12-27T10:00:01Z', outcome: 'passed', stream: 'stderr',
+      layout: { stdout: { start: 0, length: 0 }, stderr: { start: 0, length: 7 } }, raw: raw('warning') }
+    const recall = (a: EconomyRecord, b: EconomyRecord) => recallFromJournal({ command, original: true },
+      { sessionId: null, artifacts: store.artifacts, read: store.read, readAll: () => [a, b] }).text
+    expect(recall(stdout, stderr)).toBe('report')
+    for (const change of [{ callId: 'c2' }, { host: 'other' }, { sessionId: 's2' }, { exitCode: 1 },
+      { outcome: 'projected' }, { streams: 'merged' }] as const) {
+      expect(recall(stdout, { ...stderr, ...change })).toBe('warning')
+    }
+    expect(recall({ ...stdout, callId: null }, { ...stderr, callId: null })).toBe('warning')
+    expect(recall({ ...stdout, sessionId: null }, { ...stderr, sessionId: null })).toBe('warning')
+  })
+
   it('reads the output of a command TokenWise kept, by the command, the latest run winning', () => {
     const store = memoryStore()
     const decision = (sessionId: string, command: string, raw: string, time: string): JournalRecord => {

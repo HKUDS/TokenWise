@@ -21,6 +21,7 @@
 ## 📰 News
 
 - **2026-12-27** 📦 **pnpm** dependency reports now use less JSON whitespace while keeping every field and line break.
+- **2026-12-27** 🔎 **Recall** can recover a compressed report’s original text even when the same tool call prints a separate warning.
 - **2026-12-26** 📊 **Reports** show which tools repeatedly return the same output.
 - **2026-12-25** 🗺️ **Lean** finds reusable code by keyword and shows where it lives.
 - **2026-12-24** 🔎 **Recall** can jump to the last match in a long log.

@@ -201,6 +201,34 @@ describe('tokenwise doctor', () => {
   })
 })
 
+describe('tokenwise recall --command', () => {
+  it('recalls the shortened report separately from its warning and respects the selected session', () => {
+    const home = temp(), cwd = temp()
+    const command = 'pnpm outdated --format json'
+    const report = JSON.stringify(Object.fromEntries(Array.from({ length: 20 }, (_, i) =>
+      ['lib-' + i, { latest: '2.1.0', wanted: '1.0.0' }])), null, 2) + '\n'
+    writeFileSync(join(cwd, 'report.json'), report)
+    writeFileSync(join(cwd, 'pnpm'), '#!/bin/sh\nif [ -f report.json ]; then cat report.json; fi\necho "WARN slow registry" >&2\nexit 1\n')
+    chmodSync(join(cwd, 'pnpm'), 0o755)
+    const run = (id: string) => tokenwise(['run', '--session', 's', '--call', id, '-c', command],
+      { home, cwd, env: { PATH: cwd + ':' + process.env.PATH } })
+    const result = run('c1')
+    expect(result.status).toBe(1)
+    expect(result.err).toContain('WARN slow registry\n')
+    expect(result.out.length).toBeLessThan(report.length)
+    expect(JSON.parse(result.out)).toEqual(JSON.parse(report))
+    rmSync(join(cwd, 'report.json'))
+    const args = ['recall', '--command', command]
+    expect(tokenwise([...args, '--session', 's'], { home }).out).toBe('WARN slow registry\n')
+    expect(tokenwise([...args, '--session', 's', '--original'], { home }).out).toBe(report)
+    expect(tokenwise([...args, '--session', 's', '--original', '--last', '--query', 'lib-19'], { home }).out).toContain('lib-19')
+    expect(tokenwise([...args, '--session', 'other', '--original'], { home }).status).toBe(1)
+    expect(tokenwise([...args, '--session', 's', '--host', 'other', '--original'], { home }).status).toBe(1)
+    expect(run('c2').out).toBe('')
+    expect(tokenwise([...args, '--session', 's', '--original'], { home }).out).toBe('WARN slow registry\n')
+  }, 30_000)
+})
+
 describe('tokenwise recall --last', () => {
   it('finds the latest error without rerunning a command or reading another session', () => {
     const home = temp(), cwd = temp()

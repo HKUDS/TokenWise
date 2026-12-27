@@ -639,14 +639,26 @@ export function unshortenedCommands(records: Iterable<{ type: string }>): Set<st
   return new Set([...latest].filter(([, value]) => value.whole).map(([key]) => key))
 }
 
+// A wrapper can record two decisions for one call. Only an explicit request for
+// the original prefers the shortened stdout over the later, unchanged stderr.
+// Never infer a pair just from adjacency or matching command text.
+function isPairedStderr(stdout: EconomyRecord, stderr: EconomyRecord): boolean {
+  return stdout.streams === 'separate' && stderr.streams === 'separate'
+    && stdout.outcome === 'projected' && stdout.stream === 'stdout'
+    && stderr.outcome === 'passed' && stderr.layout?.stdout.length === 0 && !!stderr.layout.stderr?.length
+    && !!stdout.callId && stdout.callId === stderr.callId && !!stdout.sessionId && stdout.sessionId === stderr.sessionId
+    && stdout.host === stderr.host && stdout.tool === stderr.tool && stdout.command === stderr.command
+    && stdout.exitCode === stderr.exitCode
+}
+
 /**
  * What the recall tool can reach: every checkpoint's references (they win), then the originals Economy shortened,
  * and under its command (`commandKey`) every output Economy kept, shortened or not, the latest of a command winning.
  */
-export function recallIndex(records: Iterable<{ type: string }>): Map<string, ShadowReference> {
+export function recallIndex(records: Iterable<{ type: string }>, preferOriginal = false): Map<string, ShadowReference> {
   const list = [...records]
   const index = referenceIndex(list)
-  const latest = new Map<string, { time: string; reference: ShadowReference }>()
+  const latest = new Map<string, { time: string; reference: ShadowReference; decision: EconomyRecord }>()
   // A command TokenWise rewrote before it ran (`pytest` → `pytest --color=no`) is also found as the agent wrote it.
   const written = new Map<string, string>()
   for (const record of list) {
@@ -666,7 +678,9 @@ export function recallIndex(records: Iterable<{ type: string }>): Map<string, Sh
     for (const command of original === undefined ? [decision.command] : [decision.command, original]) {
       const key = commandKey(command)
       const seen = latest.get(key)
-      if (!seen || time >= seen.time) latest.set(key, { time, reference })
+      if (seen && time < seen.time) continue
+      const paired = preferOriginal && seen && isPairedStderr(seen.decision, decision)
+      latest.set(key, { time, reference: paired ? seen.reference : reference, decision })
     }
   }
   // The original itself: a checkpoint may list the shortened text the model read under another ID.
