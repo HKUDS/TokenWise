@@ -437,6 +437,61 @@ describe('pnpm outdated and pnpm list', () => {
     expect(pnpmListFilter.project({ command: 'pnpm list', stdout: deprecated, exitCode: 0 })).toBeUndefined()
   })
 
+  it('removes only horizontal JSON layout, retaining dependency lines, spelling and source ranges', () => {
+    const raw = [
+      '[',
+      '  {',
+      '    "path": "/repo/前端 app 🚀",',
+      '    "dependencies": {',
+      '      "lib": { "version": "1.0.0", "version": "2.0.0", "note": "a  b", "id": 12345678901234567890, "ratio": 1.20e+2 }',
+      '    }',
+      '  }',
+      ']',
+      '',
+    ].join('\r\n')
+    const command = 'pnpm -r ls --depth 2 --json'
+    const out = projectStaticFilter({ command, stdout: raw, exitCode: 0 })!
+    expect(out).toMatchObject({ filter: 'pnpm-list', transformation: 'lossless-formatting' })
+    expect(out.text).toBe([
+      '[', '{', '"path":"/repo/前端 app 🚀",', '"dependencies":{',
+      '"lib":{"version":"1.0.0","version":"2.0.0","note":"a  b","id":12345678901234567890,"ratio":1.20e+2}',
+      '}', '}', ']', '',
+    ].join('\r\n'))
+    expect(out.sourceMap.spans.map(s => raw.slice(s.sourceStart, s.sourceEnd)).join('')).toBe(out.text)
+  })
+
+  it('keeps every outdated package and diagnostic, including on the normal exit code 1', () => {
+    const data = { '@scope/tool': { latest: '2.5.1', wanted: '1.1.2', isDeprecated: true,
+      reason: 'warning: "old"  use C:\\path', dependents: [{ name: 'web' }, { name: 'cli' }] } }
+    const stdout = JSON.stringify(data, null, 2)
+    for (const command of ['pnpm outdated --format json', 'pnpm --recursive outdated --format=json']) {
+      const out = projectStaticFilter({ command, stdout, exitCode: 1 })!
+      expect(out.filter).toBe('pnpm-outdated')
+      expect(JSON.parse(out.text)).toEqual(data)
+      expect(out.text.length).toBeLessThan(stdout.length)
+      expect(out.text.split('\n')).toHaveLength(stdout.split('\n').length)
+      expect(out.text.endsWith('}')).toBe(true)
+    }
+  })
+
+  it('leaves partial, mixed, unexpected or already compact pnpm JSON alone', () => {
+    const list = JSON.stringify([{ path: '/repo', name: 'web' }], null, 2)
+    const stale = JSON.stringify({ lib: { latest: '2.0.0', wanted: '1.1.0' } }, null, 2)
+    for (const command of ['pnpm list', 'pnpm list -- --json', 'pnpm why --json', 'npm ls --json']) {
+      expect(projectStaticFilter({ command, stdout: list, exitCode: 0 })).toBeUndefined()
+    }
+    for (const stdout of [list.slice(0, -1), list + list, 'WARN old\n' + list, list + '\nerror',
+      '[{"path":"/repo"}]', '[ { "error": "missing" } ]', stale]) {
+      expect(pnpmListFilter.project({ command: 'pnpm list --json', stdout, exitCode: 0 })).toBeUndefined()
+    }
+    expect(pnpmListFilter.project({ command: 'pnpm list --json', stdout: list, exitCode: 1 })).toBeUndefined()
+    for (const stdout of [list, stale + '\nWARN registry timeout', '{ "error": { "code": "ERR_PNPM_FETCH" } }']) {
+      expect(pnpmOutdatedFilter.project({ command: 'pnpm outdated --format json', stdout, exitCode: 1 })).toBeUndefined()
+    }
+    expect(pnpmOutdatedFilter.project({ command: 'pnpm outdated --format json', stdout: stale, exitCode: 2 })).toBeUndefined()
+    expect(pnpmOutdatedFilter.project({ command: 'pnpm outdated --format list', stdout: stale, exitCode: 1 })).toBeUndefined()
+  })
+
   it('is routed before the command runs', () => {
     for (const command of ['pnpm outdated', 'pnpm -r outdated', 'pnpm list --depth 2', 'pnpm ls', 'pnpm -r list']) expect(mayProject(command), command).toBe(true)
     expect(mayProject('pnpm audit')).toBe(false)

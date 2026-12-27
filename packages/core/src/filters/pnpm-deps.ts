@@ -1,15 +1,34 @@
 import { toolArgv } from '../command.ts'
+import { compactJsonLayout } from '../json-layout.ts'
 import { ProjectionBuilder, sourceLines } from '../projection-map.ts'
 import type { MappedProjection } from '../projection-map.ts'
 import type { EconomyFilter, FilterInput } from '../types.ts'
 import { NOT_PLAIN, PROBLEM } from './noise.ts'
 
-/** `pnpm <sub>` or `pnpm -r <sub>` / `pnpm --recursive <sub>`, with `sub` one of `names`. */
-function pnpmSubcommand(command: string, names: readonly string[]): boolean {
+// Match pnpm's optional recursive prefix and ignore package names after the option terminator.
+function pnpmArgs(command: string, names: readonly string[]): readonly string[] | undefined {
   const argv = toolArgv(command)
-  if (argv?.[0] !== 'pnpm') return false
+  if (argv?.[0] !== 'pnpm') return undefined
   const at = argv[1] === '-r' || argv[1] === '--recursive' ? 2 : 1
-  return names.includes(argv[at] ?? '')
+  if (!names.includes(argv[at] ?? '')) return undefined
+  const stop = argv.indexOf('--', at + 1)
+  return argv.slice(at + 1, stop < 0 ? undefined : stop)
+}
+
+/** Validate a single dependency report. Keep line numbers for follow-up questions and raw recall. */
+function dependencyJson(raw: string, kind: 'list' | 'outdated'): MappedProjection | undefined {
+  let data: unknown
+  try { data = JSON.parse(raw) } catch { return undefined }
+  if (kind === 'list') {
+    if (!Array.isArray(data) || !data.length || !data.every(project => typeof project?.path === 'string')) return undefined
+  } else {
+    // Exit 1 can also carry a registry error instead of a package map.
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined
+    const packages = Object.values(data)
+    if (!packages.length || !packages.every(pkg => typeof pkg?.latest === 'string')) return undefined
+  }
+  const projection = compactJsonLayout(raw, true)
+  return projection.text.length < raw.length ? projection : undefined
 }
 
 // ——— pnpm outdated ———
@@ -19,7 +38,7 @@ const ROW = /^│ .* │$/u
 const SEPARATOR = /^├─[─┼]*┤$/u
 const BOTTOM = /^└─[─┴]*┘$/u
 
-const outdatedCommand = (command: string) => pnpmSubcommand(command, ['outdated'])
+const outdatedArgs = (command: string) => pnpmArgs(command, ['outdated'])
 
 /**
  * `pnpm outdated` draws a rule between every two rows of its table. The rules
@@ -29,7 +48,11 @@ const outdatedCommand = (command: string) => pnpmSubcommand(command, ['outdated'
  * rule between them) is left as it is.
  */
 function projectOutdated(input: FilterInput): MappedProjection | undefined {
-  if (!outdatedCommand(input.command) || ![0, 1].includes(input.exitCode) || NOT_PLAIN.test(input.stdout)) return undefined
+  const args = outdatedArgs(input.command)
+  if (!args || ![0, 1].includes(input.exitCode) || NOT_PLAIN.test(input.stdout)) return undefined
+  if (args.some((arg, i) => arg === '--format=json' || arg === '--format' && args[i + 1] === 'json')) {
+    return dependencyJson(input.stdout, 'outdated')
+  }
   const lines = sourceLines(input.stdout)
   const top = lines.findIndex(line => TOP.test(line.text))
   const bottom = lines.findIndex(line => BOTTOM.test(line.text))
@@ -62,7 +85,7 @@ function projectOutdated(input: FilterInput): MappedProjection | undefined {
 }
 
 export const pnpmOutdatedFilter: EconomyFilter = {
-  name: 'pnpm-outdated', transformation: 'lossless-formatting', projectMapped: projectOutdated, commands: outdatedCommand,
+  name: 'pnpm-outdated', transformation: 'lossless-formatting', projectMapped: projectOutdated, commands: command => outdatedArgs(command) !== undefined,
   project: input => projectOutdated(input)?.text,
 }
 
@@ -76,7 +99,7 @@ const TREE = /^((?:│ | {2})*)[├└]─[─┬] (\S.*)$/u
 /** The fewest repeated dependency lines worth a note. */
 const MIN_REPEAT = 3
 
-const listCommand = (command: string) => pnpmSubcommand(command, ['list', 'ls', 'll', 'la'])
+const listArgs = (command: string) => pnpmArgs(command, ['list', 'ls', 'll', 'la'])
 
 /**
  * `pnpm list --depth N` prints the whole dependency tree of a package each
@@ -86,7 +109,9 @@ const listCommand = (command: string) => pnpmSubcommand(command, ['list', 'ls', 
  * names first, every header, section and unknown line stays verbatim.
  */
 function projectList(input: FilterInput): MappedProjection | undefined {
-  if (!listCommand(input.command) || input.exitCode !== 0 || NOT_PLAIN.test(input.stdout)) return undefined
+  const args = listArgs(input.command)
+  if (!args || input.exitCode !== 0 || NOT_PLAIN.test(input.stdout)) return undefined
+  if (args.includes('--json')) return dependencyJson(input.stdout, 'list')
   const lines = sourceLines(input.stdout)
   if (!lines.some(line => LEGEND.test(line.text))) return undefined
   // Depth of each line in a dependency tree: 0 for a direct dependency, -1 outside a tree.
@@ -126,6 +151,6 @@ function projectList(input: FilterInput): MappedProjection | undefined {
 }
 
 export const pnpmListFilter: EconomyFilter = {
-  name: 'pnpm-list', transformation: 'lossless-formatting', projectMapped: projectList, commands: listCommand,
+  name: 'pnpm-list', transformation: 'lossless-formatting', projectMapped: projectList, commands: command => listArgs(command) !== undefined,
   project: input => projectList(input)?.text,
 }

@@ -108,6 +108,20 @@ describe('EconomyEngine', () => {
     expect(records[0]).toMatchObject({ outcome: 'previewed', filter: 'grep' })
     expect(artifacts.items.size).toBe(0)
   })
+  it('only shortens complete pnpm reports with a recoverable original', () => {
+    const raw = JSON.stringify(Array.from({ length: 20 }, (_, i) => ({ path: '/pkg/' + i, version: '1.0.0' })), null, 2)
+    const input = { sessionId: 's', callId: 'c', tool: 'bash', result: shell('pnpm -r list --json', raw) }
+    const { engine, artifacts } = setup()
+    expect(JSON.parse(engine.process(input).text!)).toEqual(JSON.parse(raw))
+    expect(artifacts.read(sha256(raw))).toBe(raw)
+    for (const flag of [{ interrupted: true }, { truncated: true }]) {
+      expect(engine.process({ ...input, result: { ...input.result, ...flag } }).text).toBeUndefined()
+    }
+    const broken = setup()
+    broken.artifacts.fail = true
+    expect(broken.engine.process(input).text).toBeUndefined()
+    expect(broken.records[0]).toMatchObject({ outcome: 'failed-open', reason: 'artifact-save-failed' })
+  })
   it('fails open when the original cannot be saved or the decision cannot be journaled', () => {
     const broken = setup()
     broken.artifacts.fail = true
