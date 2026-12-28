@@ -202,6 +202,26 @@ describe('tokenwise doctor', () => {
 })
 
 describe('tokenwise recall --command', () => {
+  it('finds the original without a host call ID, then leaves a later warning-only run alone', () => {
+    const home = temp(), cwd = temp()
+    const report = Array.from({ length: 240 }, (_, i) => 'src/a.ts:' + (i + 1) + ':const value = ' + i).join('\n') + '\n'
+    writeFileSync(join(cwd, 'matches'), report)
+    writeFileSync(join(cwd, 'grep'), '#!/bin/sh\nif [ -f matches ]; then cat matches; fi\necho "WARN missing index" >&2\n')
+    chmodSync(join(cwd, 'grep'), 0o755)
+    const command = 'grep -rn value src'
+    const run = () => tokenwise(['run', '--session', 's', '-c', command], { home, cwd, env: { PATH: cwd + ':' + process.env.PATH } })
+    const result = run()
+    expect(result.status).toBe(0)
+    expect(result.out.length).toBeLessThan(report.length)
+    expect(result.err).toContain('WARN missing index\n')
+    rmSync(join(cwd, 'matches'))
+    const args = ['recall', '--session', 's', '--command', command]
+    expect(tokenwise([...args, '--original'], { home }).out).toBe(report)
+    expect(tokenwise(args, { home }).out).toBe('WARN missing index\n')
+    expect(run().out).toBe('')
+    expect(tokenwise([...args, '--original'], { home }).out).toBe('WARN missing index\n')
+  }, 30_000)
+
   it('recalls the shortened report separately from its warning and respects the selected session', () => {
     const home = temp(), cwd = temp()
     const command = 'pnpm outdated --format json'

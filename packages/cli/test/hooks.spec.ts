@@ -79,6 +79,34 @@ const claudeEvent = (event: string, command: string, extra: Record<string, unkno
 })
 
 describe('Claude Code hook', () => {
+  it('pairs split streams only in the journal when the session is known but the host omits the call ID', () => {
+    const { cwd, output, home } = grepCase()
+    const invoke = (session: string | null, stderr: string, call: string | null = null) => {
+      const response = { stdout: output, stderr, interrupted: false }
+      const result = claudeHook(claudeEvent('PostToolUse', 'grep -rn value src',
+        { cwd, session_id: session, tool_use_id: call, tool_response: response }), { TOKENWISE_HOME: home })!
+      const delivered = JSON.parse(result).hookSpecificOutput.updatedToolOutput
+      expect(delivered).toEqual({ ...response, stdout: expect.any(String) })
+      return delivered.stdout
+    }
+    const first = invoke('s', 'warning\n')
+    expect(invoke('s', 'warning\n')).toBe(first)
+    expect(invoke('s', '')).toBe(first)
+    expect(invoke('s', 'warning\n', 'c')).toBe(first)
+    expect(invoke(null, 'warning\n')).toBe(first)
+    const all = records(home, 'claude')
+    const bound = all.filter(r => r.sessionId === 's' && !r.callId)
+    expect(bound).toHaveLength(5)
+    const [a, b, c, d, single] = bound
+    expect(a.streamPairId).toEqual(expect.any(String))
+    expect(a.callId).toBeNull()
+    expect(a.streamPairId).toBe(b.streamPairId)
+    expect(c.streamPairId).toBe(d.streamPairId)
+    expect(c.streamPairId).not.toBe(a.streamPairId)
+    expect(single.streamPairId).toBeUndefined()
+    expect(all.filter(r => r.sessionId === null || r.callId).every(r => !r.streamPairId)).toBe(true)
+  })
+
   it('replaces a successful call\'s output with its projection and keeps the original', () => {
     const { cwd, output, home } = grepCase()
     const response = { stdout: output.trimEnd(), stderr: '', interrupted: false, isImage: false, noOutputExpected: false }

@@ -29,6 +29,30 @@ function setup(overrides: Partial<EconomyEngineOptions> = {}) {
 }
 
 describe('EconomyEngine', () => {
+  it('narrows an exact file and line lookup only for a unique match inside a clean grep window', async () => {
+    const { recallFromJournal } = await import('../src/index.ts')
+    const raw = grep(500)
+    const lookup = (command: string, text: string, query: string, last = true) => {
+      const { engine, records, artifacts } = setup()
+      engine.process({ sessionId: 's', callId: 'c', tool: 'bash', result: shell(command, text) })
+      return recallFromJournal({ command, query, last, original: true }, { sessionId: 's', artifacts, read: () => records }).text
+    }
+    const command = 'grep -rn value src'
+    const address = 'src/a.ts:220:'
+    for (const last of [false, true]) {
+      const found = lookup(command, raw, address, last)
+      expect(found).toContain('lines 218-222 of 501')
+      expect(found.split('\n').slice(1)).toEqual(raw.split('\n').slice(217, 222))
+    }
+    expect(lookup(command, raw, 'value219')).toContain('src/a.ts:180:')
+    expect(lookup(command, raw, 'SRC/A.TS:220:')).toContain('src/a.ts:180:')
+    expect(lookup(command, raw, 'src/a.ts:22')).toContain('src/a.ts:180:')
+    expect(lookup(command, raw.replace('value200', 'WARN stale index'), address)).toContain('WARN stale index')
+    expect(lookup(command, raw.replace('src/a.ts:180:', address), address)).toContain('value179')
+    expect(lookup('cat saved.log', raw, address)).toContain('src/a.ts:180:')
+    expect(lookup(command, raw.replaceAll('src/a.ts', 'src/测试 file.ts'), 'src/测试 file.ts:220:')).toContain('lines 218-222')
+  })
+
   it('a running session takes up adopted learned rules from its next output, and lets them go when they are switched off', () => {
     const progress = Array.from({ length: 80 }, (_, i) => `[${i + 1}/80] Linking t${i}`).join('\n') + '\nLinked\n'
     const rules = compileLearnedRules([

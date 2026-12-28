@@ -41,6 +41,8 @@ export type EconomyFailure = 'artifact-save-failed' | 'journal-failed' | 'engine
 export interface EconomyRecord extends JournalBase {
   readonly type: 'economy/decision'
   readonly callId: string | null
+  /** Local link between the two streams of one result when the host supplies no call ID. */
+  readonly streamPairId?: string
   readonly tool: string
   readonly command: string
   readonly exitCode: number | null

@@ -1,4 +1,4 @@
-import { estimateTokens as defaultEstimate, vitestRecallWindow } from '@tokenwise/core'
+import { estimateTokens as defaultEstimate, grepRecallWindow, vitestRecallWindow } from '@tokenwise/core'
 import type { TokenEstimator } from '@tokenwise/core'
 import type { ArtifactPort, EconomyRecord, ShadowCheckpointRecord, ShadowReference } from '@tokenwise/protocol'
 
@@ -514,7 +514,10 @@ export function commandKey(command: string): string {
   return `command:${command.trim().replace(/\s+/gu, ' ')}`
 }
 
-function readReference(reference: ShadowReference, args: RecallArguments, options: { readonly artifacts: ArtifactPort; readonly windowBytes?: number; readonly wholeBytes?: number }): RecallResult {
+// In-memory provenance only. Do not infer a search from a filename-like string in an unrelated log.
+type RecallReference = ShadowReference & { readonly grepMatches?: true }
+
+function readReference(reference: RecallReference, args: RecallArguments, options: { readonly artifacts: ArtifactPort; readonly windowBytes?: number; readonly wholeBytes?: number }): RecallResult {
   const id = reference.id
   const wantOriginal = args.original === true || args.original === 'true'
   if (wantOriginal && !reference.original) return { ok: false, error: `${id} was not shortened by TokenWise; recall it without original` }
@@ -570,7 +573,9 @@ function readReference(reference: ShadowReference, args: RecallArguments, option
     if (start > 0 && size + bytes(lines[start - 1]!) + extra + 1 <= windowBytes) { start--; size += bytes(lines[start]!) + extra + 1; grew = true }
     if (end < lines.length && size + bytes(lines[end]!) + extra + 1 <= windowBytes) { size += bytes(lines[end]!) + extra + 1; end++; grew = true }
   }
-  if (exact >= 0) [start, end] = vitestRecallWindow(lines, query, hit, start, end)
+  if (exact >= 0) [start, end] = reference.grepMatches
+    ? grepRecallWindow(lines, query, hit, start, end)
+    : vitestRecallWindow(lines, query, hit, start, end)
   if (line === undefined) return { ok: true, text: lines.slice(start, end).join('\n'), complete: false, lines: [start + 1, end], totalLines: lines.length }
   // Asked by line: number the lines, so the one asked for need not be counted out.
   const numberedText = lines.slice(start, end).map((item, i) => `${start + i + 1 === line ? '>' : ' '}${String(start + i + 1).padStart(6)}\t${item}`).join('\n')
@@ -609,11 +614,12 @@ export function referenceIndex(records: Iterable<{ type: string }>): Map<string,
  * tool can read it before any compaction (Economy's hint names this ID). It is
  * its own original: recall returns it with or without `original`.
  */
-export function economyReference(record: EconomyRecord): ShadowReference | undefined {
+export function economyReference(record: EconomyRecord): RecallReference | undefined {
   if (record.type !== 'economy/decision' || record.outcome !== 'projected' || !record.raw?.stored) return undefined
   const call = callLabel(record.command)
   const original = { sha256: record.raw.sha256, bytes: record.raw.bytes }
-  return { id: referenceId(record.raw.sha256), ...original, tool: record.tool, callId: record.callId, excerpt: '', ...call ? { call } : {}, original }
+  return { id: referenceId(record.raw.sha256), ...original, tool: record.tool, callId: record.callId, excerpt: '', ...call ? { call } : {}, original,
+    ...record.filter === 'grep' && !record.parts ? { grepMatches: true as const } : {} }
 }
 
 /** The commands (`commandKey`) whose latest output here TokenWise passed on unchanged (as the agent wrote them, too). */
@@ -639,16 +645,21 @@ export function unshortenedCommands(records: Iterable<{ type: string }>): Set<st
   return new Set([...latest].filter(([, value]) => value.whole).map(([key]) => key))
 }
 
-// A wrapper can record two decisions for one call. Only an explicit request for
-// the original prefers the shortened stdout over the later, unchanged stderr.
-// Never infer a pair just from adjacency or matching command text.
-function isPairedStderr(stdout: EconomyRecord, stderr: EconomyRecord): boolean {
-  return stdout.streams === 'separate' && stderr.streams === 'separate'
-    && stdout.outcome === 'projected' && stdout.stream === 'stdout'
-    && stderr.outcome === 'passed' && stderr.layout?.stdout.length === 0 && !!stderr.layout.stderr?.length
-    && !!stdout.callId && stdout.callId === stderr.callId && !!stdout.sessionId && stdout.sessionId === stderr.sessionId
-    && stdout.host === stderr.host && stdout.tool === stderr.tool && stdout.command === stderr.command
-    && stdout.exitCode === stderr.exitCode
+// Calls may interleave, even for identical commands. Pair only within one session
+// using the host call ID or the local link written when both streams arrived together.
+function pairedOriginal(record: EconomyRecord, pending: Map<string, EconomyRecord>): RecallReference | undefined {
+  if (record.streams !== 'separate' || !record.sessionId || !(record.callId || record.streamPairId)) return undefined
+  const key = JSON.stringify([record.host, record.sessionId, record.callId, record.callId ? null : record.streamPairId])
+  if (record.outcome === 'projected' && record.stream === 'stdout') {
+    pending.set(key, record)
+    return undefined
+  }
+  const stdout = pending.get(key)
+  pending.delete(key)
+  if (!stdout || record.outcome !== 'passed' || record.layout?.stdout?.length !== 0 || !record.layout.stderr?.length
+    || stdout.delivery !== record.delivery || stdout.tool !== record.tool || stdout.command !== record.command
+    || stdout.exitCode !== record.exitCode || stdout.time > record.time) return undefined
+  return economyReference(stdout)
 }
 
 /**
@@ -658,7 +669,8 @@ function isPairedStderr(stdout: EconomyRecord, stderr: EconomyRecord): boolean {
 export function recallIndex(records: Iterable<{ type: string }>, preferOriginal = false): Map<string, ShadowReference> {
   const list = [...records]
   const index = referenceIndex(list)
-  const latest = new Map<string, { time: string; reference: ShadowReference; decision: EconomyRecord }>()
+  const latest = new Map<string, { time: string; reference: ShadowReference }>()
+  const pending = new Map<string, EconomyRecord>()
   // A command TokenWise rewrote before it ran (`pytest` → `pytest --color=no`) is also found as the agent wrote it.
   const written = new Map<string, string>()
   for (const record of list) {
@@ -667,20 +679,19 @@ export function recallIndex(records: Iterable<{ type: string }>, preferOriginal 
   }
   for (const record of list) {
     if (record.type !== 'economy/decision') continue
-    const shortened = economyReference(record as EconomyRecord)
+    const decision = record as EconomyRecord
+    const shortened = economyReference(decision)
     if (shortened && !index.has(shortened.id)) index.set(shortened.id, shortened)
     // By its command, any output TokenWise kept: the model cannot tell which ones a filter shortened.
-    const reference = shortened ?? storedReference(record as EconomyRecord)
+    const paired = preferOriginal ? pairedOriginal(decision, pending) : undefined
+    const reference = shortened ?? paired ?? storedReference(decision)
     if (!reference) continue
-    const decision = record as EconomyRecord
     const time = decision.time ?? ''
     const original = decision.callId ? written.get(decision.callId) : undefined
     for (const command of original === undefined ? [decision.command] : [decision.command, original]) {
       const key = commandKey(command)
       const seen = latest.get(key)
-      if (seen && time < seen.time) continue
-      const paired = preferOriginal && seen && isPairedStderr(seen.decision, decision)
-      latest.set(key, { time, reference: paired ? seen.reference : reference, decision })
+      if (!seen || time >= seen.time) latest.set(key, { time, reference })
     }
   }
   // The original itself: a checkpoint may list the shortened text the model read under another ID.

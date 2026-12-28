@@ -43,6 +43,7 @@ export function evidenceAllowed(command: string, rendered: string): boolean {
 export interface EconomyRequest {
   readonly sessionId: string | null
   readonly callId: string | null
+  readonly streamPairId?: string
   readonly tool: string
   readonly result: ShellResult
 }
@@ -119,6 +120,7 @@ export class EconomyEngine {
     const base = () => ({
       schemaVersion: 1 as const, type: 'economy/decision' as const, time: (options.now?.() ?? new Date()).toISOString(),
       host: options.host, sessionId: request.sessionId, callId: request.callId, tool: request.tool,
+      ...'streamPairId' in request && request.streamPairId ? { streamPairId: request.streamPairId } : {},
       command: (native ? native.command : shell?.command) ?? '', exitCode: shell !== undefined && Number.isSafeInteger(shell.exitCode) ? shell.exitCode : null,
       delivery: options.delivery, streams: options.streams, mode: options.mode, runtimeVersion: ECONOMY_RUNTIME_VERSION, policyHash,
       ...learnedRulesHash ? { learnedRulesHash } : {}, ...layout ? { layout } : {},

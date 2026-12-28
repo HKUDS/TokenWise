@@ -1,6 +1,7 @@
 import { toolArgv } from '../command.ts'
 import { resolveFilterOptions } from '../filter-options.ts'
 import { ProjectionBuilder, sourceLines } from '../projection-map.ts'
+import { PROBLEM } from './noise.ts'
 import type { MappedProjection } from '../projection-map.ts'
 import type { EconomyFilter, FilterInput } from '../types.ts'
 
@@ -8,6 +9,17 @@ const FILE_LINE = /^([^:\r\n]+):([1-9]\d*):/
 // A filename or a replacement string can itself look like filename:line:text.
 // Require record output, not just a matching line regex.
 const NON_RECORD = /^(?:--(?:json|files(?:-with(?:out)?-match(?:es)?)?|count(?:-matches)?|only-matching|replace|heading|vimgrep|passthru|null(?:-data)?|byte-offset|context|before-context|after-context|no-filename|no-line-number)(?:=|$)|-[^-]*[clLozZbABChN])/
+
+/** Tighten an exact filename:line: lookup inside its existing byte budget.
+ * Keep two nearby matches on each side. Diagnostics and ambiguous hits need the full window. */
+export function grepRecallWindow(lines: readonly string[], query: string, hit: number, start: number, end: number): [number, number] {
+  if (FILE_LINE.exec(lines[hit]!)?.[0] !== query) return [start, end]
+  for (let i = start; i < end; i++) {
+    const row = lines[i]!
+    if (PROBLEM.test(row) || (i !== hit && row.includes(query)) || (row && !FILE_LINE.test(row))) return [start, end]
+  }
+  return [Math.max(start, hit - 2), Math.min(end, hit + 3)]
+}
 
 /** Only recognized filename:line:text records may be reduced; preserve their order. */
 function projectMapped(input: FilterInput): MappedProjection | undefined {

@@ -141,6 +141,21 @@ describe('recallFromJournal', () => {
     }
     expect(recall({ ...stdout, callId: null }, { ...stderr, callId: null })).toBe('warning')
     expect(recall({ ...stdout, sessionId: null }, { ...stderr, sessionId: null })).toBe('warning')
+    const a = { ...stdout, callId: null, streamPairId: 'a' }
+    const b = { ...stderr, callId: null, streamPairId: 'a' }
+    expect(recall(a, b)).toBe('report')
+    for (const change of [{ streamPairId: 'b' }, { callId: 'c' }, { host: 'other' }, { sessionId: 's2' }, { tool: 'other' },
+      { delivery: 'result-hook' }, { outcome: 'projected' }, { exitCode: 1 }] as const) {
+      expect(recall(a, { ...b, ...change })).toBe('warning')
+    }
+    expect(recall({ ...a, sessionId: null }, { ...b, sessionId: null })).toBe('warning')
+    // Two instances of the same command can finish in the opposite order to their stdout records.
+    const other = { ...a, streamPairId: 'b', raw: raw('other report') }
+    const overlap = [a, other, { ...b, streamPairId: 'b' }, b]
+    expect(recallFromJournal({ command, original: true }, { sessionId: 's', artifacts: store.artifacts,
+      read: () => overlap }).text).toBe('report')
+    expect(recallFromJournal({ command }, { sessionId: 's', artifacts: store.artifacts,
+      read: () => overlap }).text).toBe('warning')
   })
 
   it('reads the output of a command TokenWise kept, by the command, the latest run winning', () => {

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { EconomyEngine } from '@tokenwise/mechanisms'
 import type { EconomyRecord } from '@tokenwise/protocol'
 import { RuleStore, collectDaily } from '@tokenwise/store'
@@ -50,7 +51,13 @@ export function projectOutput(request: OutputRequest): { stdout: string; stderr?
     learned: () => rules.load(), ...request.maxProjectedChars === undefined ? {} : { maxProjectedChars: request.maxProjectedChars },
     ...request.hostShown === undefined ? {} : { hostShown: request.hostShown } })
   const base = { command: request.command, exitCode: request.exitCode, interrupted: request.interrupted, ...request.truncated ? { truncated: true } : {} }
-  const process = (result: ShellResult) => engine.process({ sessionId: request.sessionId, callId: request.callId, tool: request.tool, result }).text
+  // Bind only streams received together. Keep the host's missing call ID intact for other consumers.
+  const call = { sessionId: request.sessionId, callId: request.callId, tool: request.tool }
+  let streamPairId: string | undefined
+  if (config.economy.mode === 'apply' && call.sessionId && !call.callId && request.stdout && request.stderr) {
+    try { streamPairId = randomUUID() } catch { return undefined }
+  }
+  const process = (result: ShellResult) => engine.process({ ...call, ...streamPairId ? { streamPairId } : {}, result }).text
   const stdout = request.stdout === '' ? undefined
     : process({ ...base, rendered: request.stdout, stdout: { start: 0, text: request.stdout }, ...request.steps === undefined ? {} : { steps: request.steps } })
   const stderr = !separate || request.stderr === '' ? undefined
